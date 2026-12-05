@@ -78,6 +78,8 @@ interface Props {
   onChange(next: Box): void;
   /** Only ever called for a box that never received a character. */
   onRemove(id: string): void;
+  /** Placed by the question canvas: no move or resize handles. */
+  fixed?: boolean;
 }
 
 export default function AnswerBox({
@@ -89,6 +91,7 @@ export default function AnswerBox({
   onFocus,
   onChange,
   onRemove,
+  fixed = false,
 }: Props) {
   const sinkRef = useRef<HTMLTextAreaElement>(null);
   const textRef = useRef<HTMLDivElement>(null);
@@ -349,7 +352,7 @@ export default function AnswerBox({
       }}
       data-box={box.id}
     >
-      {focused && !locked && (
+      {focused && !locked && !fixed && (
         <>
           <button
             aria-label="Move answer box"

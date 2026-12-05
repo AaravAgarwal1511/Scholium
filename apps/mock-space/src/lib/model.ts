@@ -1,6 +1,6 @@
 import { addStrike, wordAt, type Range } from "./textLayout";
 import type { PageGeometry } from "./pdfRender";
-import type { McqState } from "./mcq";
+import type { Letter, McqState } from "./mcq";
 
 export interface AnswerBox {
   id: string;
@@ -17,6 +17,12 @@ export interface AnswerBox {
   struck: Range[];
   /** `text[0..commitIndex)` is frozen: backspace can never reach it. */
   commitIndex: number;
+  /**
+   * On a question-paper attempt, the sub-part this box answers (`partSlot`). Its
+   * place is then fixed by the question canvas, beside that sub-part; `page`,
+   * `xPt` and `yPt` are unused. Absent for a box placed freely on a PDF page.
+   */
+  slot?: string;
 }
 
 export interface Stroke {
@@ -25,6 +31,11 @@ export interface Stroke {
   /** Flat `[x0, y0, x1, y1, …]` in model space. */
   points: number[];
   widthPt: number;
+  /**
+   * On a question-paper attempt, the question image drawn on (`imageSlot`), with
+   * `points` in that image's own space; `page` is unused. Absent on a PDF page.
+   */
+  slot?: string;
 }
 
 export type TimerState = "idle" | "running" | "paused" | "expired";
@@ -36,6 +47,11 @@ export interface Timer {
   /** Meaningful only while paused or idle. */
   remainingMs: number;
   state: TimerState;
+  /**
+   * Extra time granted on top of the paper's own length, in percent (25 for
+   * +25%) — already included in `durationMs`; kept to say so on the clock.
+   */
+  extraPct?: number;
 }
 
 export interface Attempt {
@@ -56,6 +72,72 @@ export interface Attempt {
    * and export. A written attempt's boxes/strokes are otherwise untouched.
    */
   mcq: McqState | null;
+  /**
+   * The paper as question ids — how every attempt started from Past Papers is
+   * stored. Each question is shown as its own image on the question canvas
+   * (QuestionCanvas.tsx); nothing is uploaded. null for a legacy attempt whose
+   * PDF lives in mock-space-papers, and for the /demo attempt.
+   */
+  paper: QuestionPaper | null;
+  /**
+   * A question-paper attempt's multiple-choice answers, question id → letter.
+   * Unlike the legacy MCQ runner nothing is revealed, so a choice may be changed
+   * while the clock runs, as on a paper answer sheet. Empty otherwise.
+   */
+  choices: Record<string, Letter>;
+  /**
+   * Extra lined sheets a student added under a question image to continue an
+   * answer, in the order added. What is written on one is stored like any other
+   * answer: a box and strokes whose `slot` is `supplementSlot(id)`.
+   */
+  supplements: Supplement[];
+  /** Question ids the student flagged to come back to. */
+  flags: string[];
+  /**
+   * Sub-parts the student moved from where detection put their answer: a
+   * `partSlot` → "text" (type it in a lined sheet) or "draw" (write on the
+   * question). Only parts that differ from the manifest are listed.
+   */
+  partKinds: Record<string, PartKind>;
+}
+
+export type PartKind = "text" | "draw";
+
+export interface Supplement {
+  id: string;
+  /** The image it follows (`imageSlot`). */
+  after: string;
+}
+
+/** The slot of everything typed or drawn on a supplement. */
+export function supplementSlot(id: string): string {
+  return `+${id}`;
+}
+
+/** A supplement may be removed only while nothing has been written on it. */
+export function isSupplementEmpty(attempt: Attempt, id: string): boolean {
+  const slot = supplementSlot(id);
+  return (
+    !attempt.boxes.some((b) => b.slot === slot && b.text.length > 0) &&
+    !attempt.strokes.some((s) => s.slot === slot)
+  );
+}
+
+/** The slot of a question's `part`-th answer part (manifest order). */
+export function partSlot(questionId: string, part: number): string {
+  return `${questionId}#${part}`;
+}
+
+/** The slot of a question's `image`-th image (0-based, reading order). */
+export function imageSlot(questionId: string, image: number): string {
+  return `${questionId}@${image}`;
+}
+
+export interface QuestionPaper {
+  /** 4-character syllabus code, e.g. "0607". */
+  subject: string;
+  /** The questions on the paper. Display order comes from the image manifest. */
+  questionIds: string[];
 }
 
 // ── The append-only rules ────────────────────────────────────────────────────
@@ -134,7 +216,11 @@ export function commit(box: AnswerBox): AnswerBox {
  * a student could strike a half-typed word and then backspace into the strike,
  * which has no coherent meaning.
  */
-export function strikeRange(box: AnswerBox, start: number, end: number): AnswerBox {
+export function strikeRange(
+  box: AnswerBox,
+  start: number,
+  end: number,
+): AnswerBox {
   const lo = Math.max(0, Math.min(start, box.text.length));
   const hi = Math.max(0, Math.min(end, box.text.length));
   if (hi <= lo) return box;
@@ -153,8 +239,15 @@ export function isDeletable(box: AnswerBox): boolean {
   return box.text.length === 0;
 }
 
-export function createBox(page: number, xPt: number, yPt: number, wPt: number): AnswerBox {
+export function createBox(
+  page: number,
+  xPt: number,
+  yPt: number,
+  wPt: number,
+  slot?: string,
+): AnswerBox {
   return {
+    ...(slot ? { slot } : {}),
     id: crypto.randomUUID(),
     page,
     xPt,

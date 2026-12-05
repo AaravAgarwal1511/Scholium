@@ -2,11 +2,17 @@ import { useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { useAttempt } from "@/contexts/AttemptContext";
 import { useAuth } from "@/contexts/AuthContext";
-import { deletePaper, deleteSidecar, downloadPaper, downloadSidecar } from "@/lib/paperStorage";
+import { supabase } from "@/integrations/supabase/client";
 import { DEFAULT_MINUTES, clampMinutes, isValidMinutes } from "@/lib/minutes";
+import {
+  EXTRA_TIME_METADATA_KEY,
+  isExtraTimePct,
+  withExtraTime,
+  type ExtraTimePct,
+} from "@/lib/extraTime";
 import { parseOpenPaperParams, signInRedirectTarget } from "@/lib/openPaper";
-import { createMcqState, isMcqPayload } from "@/lib/mcq";
 import MinutesPicker from "@/components/MinutesPicker";
+import ExtraTimePicker from "@/components/ExtraTimePicker";
 
 function Hero({ subtitle }: { subtitle: string }) {
   return (
@@ -21,39 +27,36 @@ function Hero({ subtitle }: { subtitle: string }) {
 
 /**
  * Entry point for a paper handed off from Past Papers:
- * /open?paper=<id>&title=<name>[&mcq=1].
+ * /open?subject=<code>&ids=<id,id,…>&title=<name>.
  *
- * `paper` is a Storage object id past-papers already uploaded into this user's
- * mock-space-papers folder (same RLS-scoped {uid}/{id}.pdf shape startAttempt
- * itself uses). This page downloads it back out, wraps it in a File, and starts
- * an attempt exactly the way HomePage's manual upload does — the handoff copy
- * only ever exists to cross the trip between apps. When `mcq=1` there is also
- * a sidecar under the same id (see paperStorage.ts's downloadSidecar); it is
- * re-validated here rather than trusted on the strength of the query param.
+ * The link is the whole handoff. Mock Space stores the attempt as its subject
+ * and question ids, and shows each question as its own image on the question
+ * canvas — nothing is downloaded or uploaded here. This is the only way a
+ * signed-in user starts an attempt.
  */
 export default function OpenPaperPage() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const { user, loadingAuth } = useAuth();
-  const { startAttempt, loading: starting, error: attemptError } = useAttempt();
+  const { startQuestionAttempt, loading: starting, error } = useAttempt();
 
-  const { paperId, title, mcq: mcqHint } = parseOpenPaperParams(searchParams);
+  const { paper, title } = parseOpenPaperParams(searchParams);
 
   const [minutes, setMinutes] = useState(String(DEFAULT_MINUTES));
-  const [working, setWorking] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
   const minutesValid = isValidMinutes(minutes);
-  const busy = working || starting;
+  // Remembered on the account: a student with an access arrangement has it every time.
+  const savedExtra = user?.user_metadata?.[EXTRA_TIME_METADATA_KEY];
+  const [extra, setExtra] = useState<ExtraTimePct | null>(null);
+  const extraPct: ExtraTimePct = extra ?? (isExtraTimePct(savedExtra) ? savedExtra : 0);
 
   if (loadingAuth) return null;
 
-  if (!paperId) {
+  if (!paper) {
     return (
       <main className="mx-auto max-w-2xl px-6 pb-20">
         <Hero subtitle="This link is missing the paper to open." />
         <p className="mt-4 text-sm text-muted-foreground">
-          Go back to Past Papers and generate it again.
+          Go back to Past Papers and open the paper in Mock Space again.
         </p>
       </main>
     );
@@ -77,36 +80,22 @@ export default function OpenPaperPage() {
   }
 
   async function begin() {
-    if (!paperId || !user || !minutesValid) return;
-    setError(null);
-    setWorking(true);
-    try {
-      const bytes = await downloadPaper(user.id, paperId);
-      if (!bytes) {
-        setError(
-          "This paper could not be found. It may already have been opened, or the link has expired.",
-        );
-        return;
-      }
-      const file = new File([bytes], `${title}.pdf`, { type: "application/pdf" });
-
-      // mcqHint is a hint, not the authority: a missing or malformed sidecar
-      // falls back to an ordinary written attempt rather than failing here.
-      const payload = mcqHint ? await downloadSidecar(user.id, paperId) : null;
-      const mcq = isMcqPayload(payload) ? createMcqState(payload.questions) : null;
-
-      const ok = await startAttempt(file, Number(minutes) * 60_000, user.id, mcq);
-      if (!ok) return;
-      // Only clear the handoff once the attempt exists under its own copy — if
-      // this fails, the handoff stays in place so the user can retry.
-      await deletePaper(user.id, paperId);
-      if (mcqHint) await deleteSidecar(user.id, paperId);
-      navigate("/attempt");
-    } catch {
-      setError("Could not open this paper. Check your connection and try again.");
-    } finally {
-      setWorking(false);
+    if (!paper || !user || !minutesValid) return;
+    const ok = await startQuestionAttempt({
+      paper,
+      title,
+      durationMs: withExtraTime(Number(minutes), extraPct) * 60_000,
+      extraPct,
+      userId: user.id,
+    });
+    if (!ok) return;
+    if (extraPct !== (isExtraTimePct(savedExtra) ? savedExtra : 0)) {
+      // Best effort: failing to remember the setting must not hold up the paper.
+      void supabase.auth
+        .updateUser({ data: { [EXTRA_TIME_METADATA_KEY]: extraPct } })
+        .catch(() => {});
     }
+    navigate("/attempt");
   }
 
   return (
@@ -114,7 +103,10 @@ export default function OpenPaperPage() {
       <Hero subtitle="Opening a paper generated in Past Papers." />
 
       <section className="mt-8 rounded-2xl border border-border bg-card p-6 shadow-card">
-        <p className="truncate text-sm font-medium text-foreground">{title}.pdf</p>
+        <p className="truncate text-sm font-medium text-foreground">{title}</p>
+        <p className="mt-0.5 text-xs text-muted-foreground">
+          {paper.questionIds.length} question{paper.questionIds.length === 1 ? "" : "s"}
+        </p>
         <p className="mt-1.5 text-xs text-muted-foreground">
           Saved to your Scholium account once you begin. Pick it up on any device you sign in on.
         </p>
@@ -130,7 +122,13 @@ export default function OpenPaperPage() {
           }}
         />
 
-        {(error ?? attemptError) && (
+        <ExtraTimePicker
+          value={extraPct}
+          minutes={minutesValid ? Number(minutes) : null}
+          onChange={setExtra}
+        />
+
+        {error && (
           <p
             className="mt-5 rounded-lg px-3 py-2 text-sm"
             style={{
@@ -138,18 +136,18 @@ export default function OpenPaperPage() {
               color: "hsl(var(--destructive))",
             }}
           >
-            {error ?? attemptError}
+            {error}
           </p>
         )}
 
         <button
           onClick={begin}
-          disabled={!minutesValid || busy}
+          disabled={!minutesValid || starting}
           data-testid="begin"
           className="mt-6 flex w-full items-center justify-center gap-2 rounded-lg py-2.5 text-sm font-semibold text-white transition-opacity disabled:opacity-50"
           style={{ background: "hsl(var(--primary))" }}
         >
-          {busy ? "Opening…" : "Begin"}
+          {starting ? "Opening…" : "Begin"}
         </button>
       </section>
     </main>

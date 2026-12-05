@@ -342,21 +342,86 @@ All apps use **Tailwind CSS** with **shadcn/ui** (Radix UI primitives + CVA). De
 - **past-papers** / **scholium-home**: no Storybook, no tests.
 - **mock-space**: no Express server. Everything a student produces belongs to their **account, not
   their browser** — nothing is stored locally except `localStorage["mock-space:active-attempt"]`, a
-  pointer to whichever attempt the tab has open. Answers, boxes, strokes and the clock live in the
-  `mock_attempts` table (`attemptStore.ts`); the question paper lives in the private Storage bucket
-  `mock-space-papers` under `{user_id}/{attempt_id}.pdf` (`paperStorage.ts`). Both are RLS-scoped to
-  `auth.uid()`, so signing in on another machine resumes the same attempt mid-exam.
+  pointer to whichever attempt the tab has open. Everything lives in the `mock_attempts` table
+  (`attemptStore.ts`), RLS-scoped to `auth.uid()`, so signing in on another machine resumes the same
+  attempt mid-exam.
 
-  Because Storage holds the *only* copy of the paper, `startAttempt` **awaits** the upload and
-  refuses to begin if it fails — an attempt row must never exist without the paper it refers to.
-  Autosave is debounced (800 ms) and a failure raises the "Not saved" chip rather than losing work
-  silently. The `/demo` attempt is signed out and therefore deliberately ephemeral: it stores
-  nothing and does not survive a reload.
+  **A paper is question ids, not a PDF.** Papers reach Mock Space only from Past Papers' "Open in
+  Mock Space", whose link carries the whole handoff: `/open?subject=0607&ids=P4-Q001,…&title=…`
+  (built by past-papers' `mockSpaceHandoff.ts`, parsed by `openPaper.ts`; a test in each app checks
+  they agree). `startQuestionAttempt` stores the attempt's `subject` + `question_ids` columns and
+  uploads nothing; there is no way to bring your own PDF. `QuestionCanvas.tsx` shows the paper as a
+  spreadsheet-style grid: each question's pre-rendered image(s) down the left with empty rows between
+  questions, and an answer column on the right (`canvasLayout.ts`), each item level with the sub-part
+  it answers. Multiple choice gets four buttons (`ChoiceButtons.tsx`; stored in the `choices` column,
+  changeable while the clock runs, nothing revealed). A sub-part with dotted lines across most of the
+  page gets a fixed, append-only `AnswerBox` (`slot` = `partSlot(id, n)`, in the `boxes` column);
+  anything else (a table, a graph, working space, a short "x = ……" line) gets a "write this on the
+  question" note, and the pen works on every image (strokes carry `slot` = `imageSlot(id, i)`, points
+  in that image's own space). Text is typed on ruled lines `LINE_H` apart (`withLineHeight` in
+  `metrics.ts`) and a sheet grows a line at a time as the answer outgrows it. Under every image the
+  student can add a **supplement** — another lined sheet, typed and drawn on (`Attempt.supplements`,
+  the `supplements` column; its box and strokes carry `slot` = `supplementSlot(id)`); one may be
+  removed only while nothing is on it (`isSupplementEmpty`). There is no export. Display order comes from the image manifest's `o`
+  (the composer's own order), never from the order of `question_ids`.
+
+  Around the canvas: the **question navigator** (`QuestionNavigator.tsx`) lists every question as
+  answered / partly / not started — presence only, from `lib/progress.ts`: a part counts when its sheet
+  has text or a pen stroke falls inside its answer area — plus **flags** (`Attempt.flags`, the `flags`
+  column), toggled there or beside each question's label. A student can **move a part** between typing
+  and the pen (`Attempt.partKinds`, the `part_kinds` column, only the parts that differ from the
+  manifest; `withPartKinds` applies them before layout); a sheet can be given up only while empty, so
+  typed text is never hidden. **Extra time** (+25% / +50%) is chosen on the open page, folded into the
+  timer's `durationMs`, kept as `timer.extraPct` for the clock's badge, and remembered on the account
+  in auth `user_metadata.mock_space_extra_time`. **Resources** open from two round buttons in the
+  bottom-right corner (`ResourceButtons.tsx`: the printed sheet, when there is one, and the
+  calculator) into a card above them (`ResourcesPanel.tsx`) showing what the paper itself prints — a
+  list of formulas, the Periodic Table — and the calculator (`Calculator.tsx`, a parser in
+  `lib/calculator.ts`, never `eval`) only where the paper allows one; a mock mixing components gets
+  the most lenient rule (graphic > scientific > none). The canvas is padded at the bottom so the last
+  answer sheet scrolls clear of the buttons.
+
+  `AttemptContext` restores an attempt when the signed-in **user id** changes — not the user object,
+  which Supabase replaces on every hourly token refresh and on `updateUser`; keying on the object
+  reloaded the attempt from the account mid-exam, over unsaved edits.
+
+  **Question images** are built from the local source tree by past-papers'
+  `pnpm images:questions --out <dir>` (`scripts/build-question-images.js`, needs poppler's
+  `pdftoppm`). It locates every question with `questionCropsByExam` in `server/compose-pdf.js`, the
+  same crop pipeline (`questionCropSpecs`) the PDF composer uses, so an image shows exactly what a
+  generated paper shows; a question spanning several source pages becomes `<id>-1.jpg`, `<id>-2.jpg`, ….
+  Each subject gets a `manifest.json` with pixel sizes, order, and each question's answer parts `p`
+  (or `mcq: 1` for a multiple-choice component). The parts come from `server/answer-layout.js`: dotted
+  answer lines and ruled lines found in a grayscale render, sub-parts split at the "[n]" mark
+  allocations in the crop's text, labels like "(b)(ii)" read from it too. A crop with no answer space at
+  all (0455, 0606 crop it off) gets a text box sized from its marks. In production they live in R2 under
+  `question-images/<subject>/`: images load straight from there (`QUESTION_IMAGES_URL`), but the
+  manifest is fetched, and R2 sends no CORS headers, so it goes same-origin through
+  `/question-images/*` (a `vercel.json` rewrite; a Vite proxy in dev). Locally,
+  `scripts/upload-question-images-local.js` loads them into a public `question-images` bucket in the
+  Docker Supabase, which `.env.development`'s `VITE_QUESTION_IMAGES_URL` points at.
+
+  **Paper resources** come from `pnpm images:resources --out <same dir>`
+  (`scripts/build-paper-resources.js`, logic in `server/paper-resources.js`): for each component, the
+  newest session paper's front page gives the calculator rule ("none" / "scientific" / "graphic"), and
+  pages headed "List of formulas" or "The Periodic Table of Elements" are cropped clear of the margin
+  strips, barcode and footer and rendered (the Periodic Table is printed sideways, so its page is
+  turned upright with pdf-lib first). Output: `<subject>/resources.json` and `res-P<n>-<kind>.jpg`,
+  served beside the question images; a subject without the file just gets the calculator.
+
+  **Legacy PDF attempts** (both columns NULL) were started before this and keep their PDF in the
+  private `mock-space-papers` bucket (`paperStorage.ts`); they still resume and render in the PDF
+  workspace below until the retention cron removes the last of them, after which that path, the
+  bucket and `paperStorage.ts` can go. Autosave is debounced (800 ms) and a failure raises the "Not
+  saved" chip rather than losing work silently. The `/demo` attempt is signed out and therefore
+  deliberately ephemeral: it opens a bundled sample PDF (`startDemoAttempt`) in the PDF workspace,
+  stores nothing and does not survive a reload.
 
   Retention: `api/prune-papers.js` — the app's one serverless function, run daily by Vercel Cron
-  with `CRON_SECRET` + `SUPABASE_SERVICE_ROLE_KEY` — deletes papers **and** their `mock_attempts`
-  rows once they are older than `PAPER_RETENTION_DAYS` (15). The two expire together because a
-  script cannot be exported without the paper it was written on. That constant is duplicated in the
+  with `CRON_SECRET` + `SUPABASE_SERVICE_ROLE_KEY` — deletes `mock_attempts` rows (both kinds,
+  by `created_at`) **and** any legacy papers once they are older than `PAPER_RETENTION_DAYS` (15).
+  A legacy paper and its row expire together because a script cannot be exported without the paper
+  it was written on. That constant is duplicated in the
   cron (it runs outside Vite and cannot import TS); `paperRetention.test.ts` reads the file and
   fails if the two drift. Paper deletion must go through the Storage API — dropping rows from
   `storage.objects` orphans the underlying files.
@@ -377,7 +442,8 @@ All apps use **Tailwind CSS** with **shadcn/ui** (Radix UI primitives + CVA). De
   `data-testid` on `timer-start`/`timer-pause`/`timer-finish`/`clock`/`download`/`save-failed`, plus
   `data-page`, `data-box`, `textarea.ms-sink`, and `.ms-text`.
 
-  Four invariants hold the app together; breaking any one silently corrupts a student's script:
+  The PDF workspace (legacy attempts and `/demo`) rests on four invariants; breaking any one
+  silently corrupts a student's script:
 
   1. **`pdfjs.getDocument({data})` transfers the buffer**, leaving the original detached. The
      exporter re-reads the original bytes at the end of the attempt, so `loadPdf()` always hands

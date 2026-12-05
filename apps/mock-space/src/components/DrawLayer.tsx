@@ -18,6 +18,8 @@ interface Props {
   strokes: Stroke[];
   tool: Tool;
   locked: boolean;
+  /** Set on the question canvas: the image this layer covers (see `imageSlot`). */
+  slot?: string;
   onCommit(stroke: Stroke): void;
   onErase(strokeId: string): void;
 }
@@ -39,6 +41,7 @@ export default function DrawLayer({
   strokes,
   tool,
   locked,
+  slot,
   onCommit,
   onErase,
 }: Props) {
@@ -77,6 +80,7 @@ export default function DrawLayer({
         page: pageIndex,
         points: draft,
         widthPt: STROKE_WIDTH_PT,
+        ...(slot ? { slot } : {}),
       });
     }
     setDraft(null);

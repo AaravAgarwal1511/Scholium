@@ -10,7 +10,7 @@ import { EmptyState } from "@/components/StateViews";
 import SavedPapersPanel from "@/components/SavedPapersPanel";
 import { useAsync } from "@/hooks/useAsync";
 import { useAuth } from "@/contexts/AuthContext";
-import { stageForMockSpace, MOCK_SPACE_URL } from "@/lib/mockSpaceHandoff";
+import { mockSpaceOpenUrl } from "@/lib/mockSpaceHandoff";
 import { savePaper } from "@/lib/savedPapers";
 import {
   loadGeneratorSession,
@@ -218,7 +218,6 @@ export default function GeneratePaperPage({ description }: GeneratePaperPageProp
       randomize: recipe.randomize,
     };
   });
-  const [handingOff, setHandingOff] = useState(false);
   // Bumped after a successful save so SavedPapersPanel re-fetches its list —
   // simpler than lifting the panel's own list state up into this component.
   const [savedPapersRefresh, setSavedPapersRefresh] = useState(0);
@@ -675,57 +674,34 @@ export default function GeneratePaperPage({ description }: GeneratePaperPageProp
     }
   };
 
-  // Uploads the generated paper into the user's mock-space-papers folder and
-  // deep-links to mock-space's /open route, which downloads it back out, starts
-  // an attempt, and deletes this handoff copy. The button below only calls this
-  // when signed in — a signed-out click routes to /signin?next=... instead —
-  // so `user` is always set here.
+  // Deep-links to mock-space's /open route with the paper's subject and
+  // question ids — Mock Space shows each question as its own image, so nothing
+  // is uploaded. The button below only calls this when signed in — a signed-out
+  // click routes to /signin?next=... instead — so `user` is always set here.
   //
-  // Deliberately does NOT open a blank tab up front and fill it in later: that
-  // leaves an "about:blank" tab sitting there for however long the upload takes,
-  // which reads as broken rather than loading. window.open is only ever called
-  // with the real destination, so the new tab shows real content the instant it
-  // exists. The tradeoff is that on a slow upload the browser's popup blocker
-  // can refuse a window.open this far from the click that started it — a toast
-  // with its own "Open" action is the recovery path, since that click is a
-  // fresh user gesture and is never itself blocked.
-  const handleOpenInMockSpace = async () => {
+  // window.open runs synchronously inside the click, so the popup blocker
+  // should not fire; if it does anyway, a toast with its own "Open" action is
+  // the recovery path, since that click is a fresh user gesture.
+  const handleOpenInMockSpace = () => {
     if (!result || !user) return;
-    setHandingOff(true);
-    setGenerateError(null);
-    try {
-      const id = await stageForMockSpace(user.id, result.paper);
-      const title = result.fileName.replace(/\.pdf$/i, "");
-      // The flag is a hint, not the authority — stageForMockSpace stages the
-      // sidecar whenever result.paper.mcq is set, and /open falls back to an
-      // ordinary attempt if that sidecar can't be found or doesn't validate.
-      const mcqFlag = result.paper.mcq ? "&mcq=1" : "";
-      const openInMockSpaceLabel = result.paper.mcq
-        ? "Open in Mock Space (in MCQ Mode)"
-        : "Open in Mock Space";
-      const url = `${MOCK_SPACE_URL}/open?paper=${id}&title=${encodeURIComponent(title)}${mcqFlag}`;
-      const tab = window.open(url, "_blank");
-      if (tab) {
-        tab.opener = null;
-      } else {
-        toast.error("Your browser blocked the new tab", {
-          description: "Your paper is ready — open it in Mock Space when you're set.",
-          action: {
-            label: openInMockSpaceLabel,
-            onClick: () => {
-              const retry = window.open(url, "_blank");
-              if (retry) retry.opener = null;
-            },
-          },
-        });
-      }
-    } catch (error) {
-      setGenerateError(
-        error instanceof Error ? error.message : "Could not open this paper in Mock Space"
-      );
-    } finally {
-      setHandingOff(false);
+    const title = result.fileName.replace(/\.pdf$/i, "");
+    const url = mockSpaceOpenUrl(result.subject, result.questionIds, title);
+    track("open_in_mock_space", { questions: result.questionIds.length });
+    const tab = window.open(url, "_blank");
+    if (tab) {
+      tab.opener = null;
+      return;
     }
+    toast.error("Your browser blocked the new tab", {
+      description: "Your paper is ready — open it in Mock Space when you're set.",
+      action: {
+        label: "Open in Mock Space",
+        onClick: () => {
+          const retry = window.open(url, "_blank");
+          if (retry) retry.opener = null;
+        },
+      },
+    });
   };
 
   return (
@@ -1277,23 +1253,14 @@ export default function GeneratePaperPage({ description }: GeneratePaperPageProp
                 }
                 handleOpenInMockSpace();
               }}
-              disabled={handingOff}
               className="flex items-center justify-center gap-2 px-4 py-3 rounded-lg font-semibold transition-all"
               style={{
-                backgroundColor: handingOff ? "hsl(var(--muted))" : "hsl(var(--accent) / 0.1)",
-                color: handingOff ? "hsl(var(--muted-foreground))" : "hsl(var(--accent))",
-                cursor: handingOff ? "not-allowed" : "pointer",
-                opacity: handingOff ? 0.6 : 1,
+                backgroundColor: "hsl(var(--accent) / 0.1)",
+                color: "hsl(var(--accent))",
               }}
             >
               <ExternalLink size={18} />
-              {handingOff
-                ? "Opening…"
-                  : !user && !loadingAuth
-                    ? "Sign in to open in Mock Space"
-                    : result.paper.mcq
-                      ? "Open in Mock Space (in MCQ Mode)"
-                      : "Open in Mock Space"}
+              {!user && !loadingAuth ? "Sign in to open in Mock Space" : "Open in Mock Space"}
             </button>
           </div>
         </section>

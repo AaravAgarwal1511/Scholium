@@ -1624,6 +1624,108 @@ async function extractMcqAnswers(cache, loader, items, geom) {
 // questions: [] }` — see extractMcqAnswers. Only consulted for kind ===
 // 'questions': an MCQ attempt in mock-space never shows the Mark Scheme
 // section, so there is nothing to record while rendering it.
+// The crops one question occupies in its source PDF, in reading order — the
+// single definition of "where a question is" shared by the PDF composer
+// (renderSection) and the per-question image builder
+// (scripts/build-question-images.js), so the two can never disagree.
+//
+// `key` is the question number as a string; returns [] when the index has no
+// record for it. Each spec is { page (1-based), yTop, yBot } in top-origin
+// points of the VISUAL page, `yBot: null` meaning "to the bottom of the page".
+export function questionCropSpecs(cache, srcDoc, entry, key, skippable, geom, kind, withStems) {
+  const record = entry.byQ.get(key);
+  if (!record) return [];
+  const pageCount = srcDoc.getPageCount();
+
+  // The stop is the next record in DOCUMENT order, not question q+1 — the
+  // numbering can skip, and every _build_topicals.py uses questions[i+1].
+  const pos = entry.posOf.get(key);
+  const nextRecord = pos === undefined ? null : entry.questions[pos + 1] ?? null;
+  const specs = pageSpecs(record, nextRecord, skippable, geom, kind, pageCount);
+
+  // The stimulus and its sub-part go down as one block so a page break can
+  // never separate them; everything else is placed crop by crop.
+  const onPage = [
+    ...(withStems ? stemSpecs(record, geom, pageCount) : []),
+    ...specs,
+  ].filter((s) => s.page - 1 >= 0 && s.page - 1 < pageCount);
+
+  const keep = onPage.map((s) => !isEmptyContinuation(cache, srcDoc, s, kind));
+  const trimmed = onPage.map((s) => tightenOpenEnd(cache, srcDoc, s, kind));
+  return trimmed.filter((_, i) => keep[i]);
+}
+
+// Pages a multi-page question may span *over*. The mark-scheme index always
+// calls them `preamble_pages`; the question index's name is subject-specific —
+// 0606/0607 embed a formula sheet (`formula_pages`), 0625 has none and instead
+// marks BLANK PAGE / "starts on the next page" / end-matter as `filler_pages`.
+// Same role either way, so accept whichever the index carries.
+export function skippablePages(meta, kind) {
+  const skipKeys = kind === 'questions' ? ['formula_pages', 'filler_pages'] : ['preamble_pages'];
+  return new Set(skipKeys.flatMap((k) => meta[k] ?? []));
+}
+
+// Walks `rows` ({ id, question_number, paper } — the questions_metadata /
+// questions_classified.csv shape) one source exam at a time and yields
+// { stem, paperNum, meta, questions: [{ id, qNum, crops }] } for each (`meta`
+// is the exam's index metadata, null if the index has no such exam). A crop is
+// { page, yTop, yBot, visW, visH }: the same specs the composer places, plus the
+// source page's visual size so a caller can turn points into pixels. Each exam's
+// PDF is dropped from the cache before the next is loaded, so walking a whole
+// subject stays flat in memory. Used by scripts/build-question-images.js.
+export async function* questionCropsByExam(rows, subject, loader) {
+  const geom = geometryFor(subject);
+  const withStems = geom.hasStems;
+  const cache = makeCache();
+
+  const exams = new Map();
+  for (const row of rows) {
+    const paperNum = parsePaperNum(row.id);
+    const stem = makeStem(row.paper, paperNum);
+    const key = `${paperNum}/${stem}`;
+    if (!exams.has(key)) exams.set(key, { paperNum, stem, rows: [] });
+    exams.get(key).rows.push(row);
+  }
+
+  for (const { paperNum, stem, rows: examRows } of exams.values()) {
+    const idx = await loadIndex(cache, loader, paperNum, 'questions');
+    const entry = idx.get(stem);
+    if (!entry) {
+      yield { stem, paperNum, meta: null, questions: examRows.map((r) => ({ id: r.id, qNum: String(r.question_number), crops: [] })) };
+      continue;
+    }
+    const srcDoc = await loadSourcePdf(cache, loader, paperNum, 'questions', stem);
+    const skippable = skippablePages(entry.meta, 'questions');
+    const questions = examRows.map((r) => {
+      const specs = questionCropSpecs(
+        cache, srcDoc, entry, String(r.question_number), skippable, geom, 'questions', withStems,
+      );
+      const crops = specs.map((s) => {
+        const page = srcDoc.getPage(s.page - 1);
+        const turned = page.getRotation().angle % 180 !== 0;
+        const visW = turned ? page.getHeight() : page.getWidth();
+        const visH = turned ? page.getWidth() : page.getHeight();
+        // The crop's text lines, y relative to the crop top — what Mock Space's
+        // answer layout reads marks and part labels from. Skipped for a turned
+        // page, whose content-stream y is not the visual y.
+        const yBot = s.yBot ?? visH;
+        const lines = turned
+          ? []
+          : pageMarkLines(cache, srcDoc, s.page - 1)
+              .lines.filter((l) => l.y >= s.yTop && l.y <= yBot)
+              .map((l) => ({ y: l.y - s.yTop, text: l.text }));
+        return { page: s.page, yTop: s.yTop, yBot: s.yBot ?? null, visW, visH, lines };
+      });
+      return { id: r.id, qNum: String(r.question_number), crops };
+    });
+    cache.pdfs.delete(`${paperNum}/questions/${stem}`);
+    cache.blank.delete(srcDoc);
+    cache.blankText.delete(srcDoc);
+    cache.streamLines.delete(srcDoc);
+    yield { stem, paperNum, meta: entry.meta, questions };
+  }
+}
+
 async function renderSection(
   layout,
   cache,
@@ -1681,12 +1783,6 @@ async function renderSection(
     return 0;
   });
 
-  // Pages a multi-page question may span *over*. The mark-scheme index always
-  // calls them `preamble_pages`; the question index's name is subject-specific —
-  // 0606/0607 embed a formula sheet (`formula_pages`), 0625 has none and instead
-  // marks BLANK PAGE / "starts on the next page" / end-matter as `filler_pages`.
-  // Same role either way, so accept whichever the index carries.
-  const skipKeys = kind === 'questions' ? ['formula_pages', 'filler_pages'] : ['preamble_pages'];
   const withStems = geom.hasStems && kind === 'questions';
 
   await prefetchSources(cache, loader, sections, kind);
@@ -1696,34 +1792,17 @@ async function renderSection(
     const label = `${meta.month} ${meta.year} — Paper ${meta.paper}${meta.timezone}`;
     layout.queueBanner(label, qNums);
 
-    const skippable = new Set(skipKeys.flatMap((k) => meta[k] ?? []));
+    const skippable = skippablePages(meta, kind);
     const srcDoc = await loadSourcePdf(cache, loader, paperNum, kind, stem);
-    const pageCount = srcDoc.getPageCount();
 
     for (const q of qNums) {
       const key = String(q);
-      const record = entry.byQ.get(key);
-      if (!record) {
+      if (!entry.byQ.has(key)) {
         console.warn(`  ⚠️  Missing ${kind} record for ${stem} Q${q}`);
         continue;
       }
 
-      // The stop is the next record in DOCUMENT order, not question q+1 — the
-      // numbering can skip, and every _build_topicals.py uses questions[i+1].
-      const pos = entry.posOf.get(key);
-      const nextRecord = pos === undefined ? null : entry.questions[pos + 1] ?? null;
-      const specs = pageSpecs(record, nextRecord, skippable, geom, kind, pageCount);
-
-      // The stimulus and its sub-part go down as one block so a page break can
-      // never separate them; everything else is placed crop by crop.
-      const onPage = [
-        ...(withStems ? stemSpecs(record, geom, pageCount) : []),
-        ...specs,
-      ].filter((s) => s.page - 1 >= 0 && s.page - 1 < pageCount);
-
-      const keep = onPage.map((s) => !isEmptyContinuation(cache, srcDoc, s, kind));
-      const trimmed = onPage.map((s) => tightenOpenEnd(cache, srcDoc, s, kind));
-      const keptSpecs = trimmed.filter((_, i) => keep[i]);
+      const keptSpecs = questionCropSpecs(cache, srcDoc, entry, key, skippable, geom, kind, withStems);
       const crops = keptSpecs.map((s) => ({
         doc: srcDoc,
         pageIndex: s.page - 1,

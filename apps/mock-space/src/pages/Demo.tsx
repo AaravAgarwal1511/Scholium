@@ -40,7 +40,7 @@ interface Props {
  */
 export default function Demo({ mcq = false }: Props) {
   const navigate = useNavigate();
-  const { startAttempt, error } = useAttempt();
+  const { startDemoAttempt, error } = useAttempt();
   const started = useRef(false);
 
   useEffect(() => {
@@ -55,15 +55,14 @@ export default function Demo({ mcq = false }: Props) {
         mcq ? "Sample Paper - Multiple Choice.pdf" : "Sample Paper - Biology.pdf",
         { type: "application/pdf" },
       );
-      const ok = await startAttempt(
+      const ok = await startDemoAttempt(
         file,
         DEMO_MINUTES * 60_000,
-        null,
         mcq ? createMcqState(DEMO_MCQ_QUESTIONS) : null,
       );
       if (ok) navigate("/attempt", { replace: true });
     })();
-  }, [mcq, startAttempt, navigate]);
+  }, [mcq, startDemoAttempt, navigate]);
 
   return (
     <main className="mx-auto max-w-md px-6 py-24 text-center">

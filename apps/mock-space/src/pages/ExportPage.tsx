@@ -25,6 +25,10 @@ export default function ExportPage() {
   useEffect(() => {
     if (!attempt) return;
     const duration_ms = attempt.timer.durationMs - attempt.timer.remainingMs;
+    if (attempt.paper) {
+      track("attempt_submit", { duration_ms, questions: attempt.paper.questionIds.length });
+      return;
+    }
     if (attempt.mcq) {
       const { correct, answered, total } = score(attempt.mcq);
       track("attempt_submit", { duration_ms, mcq: true, correct, answered, total });
@@ -60,13 +64,46 @@ export default function ExportPage() {
     );
   }
 
+  const used = attempt.timer.durationMs - attempt.timer.remainingMs;
+  const restart = () => {
+    clearAttempt();
+    navigate("/");
+  };
+
+  // A paper handed off from Past Papers. There is no export — the questions are
+  // images on a canvas, and how answers are written there is still to come.
+  if (attempt.paper) {
+    const count = attempt.paper.questionIds.length;
+    return (
+      <main className="mx-auto max-w-xl px-6 py-16">
+        <div className="flex items-center gap-3">
+          <FileCheck2 size={22} style={{ color: "hsl(var(--success))" }} />
+          <h1 className="font-display text-2xl font-bold">Time&rsquo;s up</h1>
+        </div>
+        <p className="mt-2 text-sm text-muted-foreground">
+          {attempt.title} &middot; {count} question{count === 1 ? "" : "s"}
+        </p>
+        <p className="mt-4 text-xs text-muted-foreground">
+          Time used: <span className="tabular-nums">{formatClock(used)}</span> of{" "}
+          <span className="tabular-nums">{formatClock(attempt.timer.durationMs)}</span>
+        </p>
+        <button
+          onClick={restart}
+          className="mt-8 w-full rounded-lg py-2.5 text-sm font-semibold text-white"
+          style={{ background: "hsl(var(--primary))" }}
+        >
+          Start another mock
+        </button>
+      </main>
+    );
+  }
+
   const answered = attempt.boxes.filter((b) => b.text.length > 0);
   const words = answered.reduce(
     (n, b) => n + b.text.split(/\s+/).filter((w) => w && !/^\s*$/.test(w)).length,
     0,
   );
   const strikes = answered.reduce((n, b) => n + b.struck.length, 0);
-  const used = attempt.timer.durationMs - attempt.timer.remainingMs;
 
   async function download() {
     const bytes = getPdfBytes();
@@ -139,10 +176,7 @@ export default function ExportPage() {
       </button>
 
       <button
-        onClick={() => {
-          clearAttempt();
-          navigate("/");
-        }}
+        onClick={restart}
         className="mt-3 w-full rounded-lg border border-border py-2.5 text-sm font-semibold hover:bg-muted"
       >
         Start another mock

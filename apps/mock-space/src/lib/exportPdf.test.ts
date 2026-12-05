@@ -37,6 +37,11 @@ function attemptWith(boxes: AnswerBox[]): Attempt {
     strokes: [],
     timer: { durationMs: 60_000, deadlineAt: null, remainingMs: 0, state: "expired" },
     mcq: null,
+    paper: null,
+    choices: {},
+    supplements: [],
+    flags: [],
+    partKinds: {},
   };
 }
 

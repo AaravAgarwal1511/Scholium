@@ -139,11 +139,10 @@ test('generating a paper shows a result step instead of downloading automaticall
 });
 
 test('opening in Mock Space never leaves a lingering blank tab', async ({ page, context }) => {
-  // Regression test: handleOpenInMockSpace used to open a blank tab up front and
-  // fill it in once the upload finished, so a slow upload left "about:blank"
-  // sitting there. It now only ever calls window.open with the real destination
-  // — so the very first thing Playwright observes about the popup is that URL,
-  // never a bare "about:blank".
+  // Regression test: handleOpenInMockSpace once opened a blank tab up front and
+  // filled it in after an upload, leaving "about:blank" sitting there. It only
+  // ever calls window.open with the real destination — so the very first thing
+  // Playwright observes about the popup is that URL, never a bare "about:blank".
   await seedAuth(context);
   await stubPaperTree(context);
   await stubChapterQuestions(context);
@@ -155,15 +154,6 @@ test('opening in Mock Space never leaves a lingering blank tab', async ({ page, 
         pdfBase64: Buffer.from('%PDF-1.4 fake').toString('base64'),
         metadata: {},
       }),
-    }),
-  );
-  // stageForMockSpace's Storage upload — mock-space itself isn't running in this
-  // suite, only the response shape supabase-js's upload() needs to resolve.
-  await context.route('**/storage/v1/object/mock-space-papers/**', (route) =>
-    route.fulfill({
-      status: 200,
-      contentType: 'application/json',
-      body: JSON.stringify({ Key: 'mock-space-papers/fake' }),
     }),
   );
 
@@ -179,7 +169,13 @@ test('opening in Mock Space never leaves a lingering blank tab', async ({ page, 
     page.getByRole('button', { name: 'Open in Mock Space' }).click(),
   ]);
   expect(popup.url()).not.toBe('about:blank');
-  expect(popup.url()).toContain('/open?paper=');
+  // The handoff is the subject and question ids — no paper is uploaded.
+  const opened = new URL(popup.url());
+  expect(opened.pathname).toBe('/open');
+  expect(opened.searchParams.get('subject')).toBe('0607');
+  expect(opened.searchParams.get('ids')?.split(',').sort()).toEqual(
+    QUESTIONS_METADATA.map((q) => q.id).sort(),
+  );
 });
 
 test('a blocked popup surfaces a toast with a working retry action', async ({ page, context }) => {
@@ -194,13 +190,6 @@ test('a blocked popup surfaces a toast with a working retry action', async ({ pa
         pdfBase64: Buffer.from('%PDF-1.4 fake').toString('base64'),
         metadata: {},
       }),
-    }),
-  );
-  await context.route('**/storage/v1/object/mock-space-papers/**', (route) =>
-    route.fulfill({
-      status: 200,
-      contentType: 'application/json',
-      body: JSON.stringify({ Key: 'mock-space-papers/fake' }),
     }),
   );
 

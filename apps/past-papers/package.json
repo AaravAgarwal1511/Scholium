@@ -16,6 +16,8 @@
     "preview": "vite preview",
     "upload:questions": "node --env-file=.env scripts/upload-questions.js",
     "index:papers": "node --env-file=.env scripts/build-paper-index.js",
+    "images:questions": "node --env-file-if-exists=.env scripts/build-question-images.js",
+    "images:resources": "node --env-file-if-exists=.env scripts/build-paper-resources.js",
     "seo:catalog": "node --env-file=.env scripts/build-seo-catalog.js",
     "seo:og-image": "node scripts/build-og-image.mjs",
     "lighthouse": "node scripts/build-subject-pages.js && vite build --mode test && node scripts/prerender-legal.mjs && lhci autorun --config=lighthouserc.cjs"

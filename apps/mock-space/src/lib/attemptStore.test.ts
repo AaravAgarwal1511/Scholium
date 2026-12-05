@@ -29,6 +29,11 @@ function attempt(over: Partial<Attempt> = {}): Attempt {
     strokes: [],
     timer,
     mcq: null,
+    paper: null,
+    choices: {},
+    supplements: [],
+    flags: [],
+    partKinds: {},
     ...over,
   };
 }
@@ -65,6 +70,8 @@ describe("fromRow", () => {
     strokes: [],
     timer,
     mcq: null,
+    subject: null,
+    question_ids: null,
   };
 
   it("parses ISO timestamps back into epoch millis", () => {
@@ -94,5 +101,35 @@ describe("fromRow", () => {
   it("round-trips an MCQ attempt's questions and choices unchanged", () => {
     const original = attempt({ mcq: mcqState });
     expect(fromRow(toRow(original))).toEqual(original);
+  });
+
+  it("stores a question paper as subject + question_ids", () => {
+    const row = toRow(attempt({ paper: { subject: "0607", questionIds: ["P4-Q010", "P4-Q002"] } }));
+    expect(row.subject).toBe("0607");
+    expect(row.question_ids).toEqual(["P4-Q010", "P4-Q002"]);
+  });
+
+  it("round-trips a question-paper attempt unchanged", () => {
+    const original = attempt({ paper: { subject: "0625", questionIds: ["P2-Q001"] } });
+    expect(fromRow(toRow(original))).toEqual(original);
+  });
+
+  it("round-trips flags and part overrides", () => {
+    const original = attempt({
+      paper: { subject: "0478", questionIds: ["P1-Q001"] },
+      flags: ["P1-Q001"],
+      partKinds: { "P1-Q001#0": "draw" },
+    });
+    const row = toRow(original);
+    expect(row.flags).toEqual(["P1-Q001"]);
+    expect(row.part_kinds).toEqual({ "P1-Q001#0": "draw" });
+    expect(fromRow(row)).toEqual(original);
+  });
+
+  it("reads a legacy PDF attempt (no subject or ids) as paper: null", () => {
+    expect(fromRow(baseRow).paper).toBeNull();
+    expect(fromRow({ ...baseRow, subject: "0607", question_ids: [] }).paper).toBeNull();
+    expect(fromRow(baseRow).flags).toEqual([]);
+    expect(fromRow(baseRow).partKinds).toEqual({});
   });
 });

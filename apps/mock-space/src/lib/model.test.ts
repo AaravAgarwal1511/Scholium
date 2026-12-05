@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+  isSupplementEmpty,
+  supplementSlot,
   appendText,
   backspace,
   commit,
@@ -63,7 +65,7 @@ describe("appendText", () => {
   });
 
   it("handles a multi-character insert (IME / palette)", () => {
-    const b = appendText(box({ text: "the " , commitIndex: 4 }), "答え");
+    const b = appendText(box({ text: "the ", commitIndex: 4 }), "答え");
     expect(b.text).toBe("the 答え");
     expect(b.commitIndex).toBe(4);
   });
@@ -132,7 +134,9 @@ describe("setPending", () => {
   });
 
   it("rewrites the pending word", () => {
-    expect(setPending(type(box(), "hello wor"), "world").text).toBe("hello world");
+    expect(setPending(type(box(), "hello wor"), "world").text).toBe(
+      "hello world",
+    );
   });
 
   it("copies committed text through untouched, whatever it is handed", () => {
@@ -208,7 +212,9 @@ describe("strike", () => {
   it("strikes a whole word from any index inside it", () => {
     const text = "the mitochondira is";
     for (const i of [4, 9, 15]) {
-      expect(strikeWordAt(type(box(), text), i).struck).toEqual([{ start: 4, end: 16 }]);
+      expect(strikeWordAt(type(box(), text), i).struck).toEqual([
+        { start: 4, end: 16 },
+      ]);
     }
   });
 
@@ -230,8 +236,67 @@ describe("isDeletable", () => {
 describe("createBox", () => {
   it("starts empty, uncommitted and unstruck", () => {
     const b = createBox(2, 100, 200, 300);
-    expect(b).toMatchObject({ page: 2, xPt: 100, yPt: 200, wPt: 300, text: "", commitIndex: 0 });
+    expect(b).toMatchObject({
+      page: 2,
+      xPt: 100,
+      yPt: 200,
+      wPt: 300,
+      text: "",
+      commitIndex: 0,
+    });
     expect(b.struck).toEqual([]);
     expect(b.id).toMatch(/^[0-9a-f-]{36}$/);
+  });
+});
+
+describe("isSupplementEmpty", () => {
+  const base = {
+    id: "a",
+    userId: "u",
+    title: "t",
+    createdAt: 0,
+    updatedAt: 0,
+    pages: [],
+    timer: {
+      durationMs: 1,
+      deadlineAt: null,
+      remainingMs: 1,
+      state: "running" as const,
+    },
+    mcq: null,
+    paper: { subject: "0478", questionIds: ["P1-Q001"] },
+    choices: {},
+    supplements: [{ id: "s1", after: "P1-Q001@0" }],
+  };
+
+  it("is empty until something is typed or drawn on it", () => {
+    const blankBox = { ...createBox(-1, 0, 0, 100, supplementSlot("s1")) };
+    expect(
+      isSupplementEmpty({ ...base, boxes: [blankBox], strokes: [] }, "s1"),
+    ).toBe(true);
+    const typed = { ...blankBox, text: "x" };
+    expect(
+      isSupplementEmpty({ ...base, boxes: [typed], strokes: [] }, "s1"),
+    ).toBe(false);
+    const stroke = {
+      id: "k",
+      page: -1,
+      points: [0, 0, 1, 1],
+      widthPt: 1,
+      slot: supplementSlot("s1"),
+    };
+    expect(
+      isSupplementEmpty({ ...base, boxes: [], strokes: [stroke] }, "s1"),
+    ).toBe(false);
+  });
+
+  it("ignores what is written elsewhere", () => {
+    const other = {
+      ...createBox(-1, 0, 0, 100, supplementSlot("s2")),
+      text: "x",
+    };
+    expect(
+      isSupplementEmpty({ ...base, boxes: [other], strokes: [] }, "s1"),
+    ).toBe(true);
   });
 });

@@ -1,19 +1,17 @@
 import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { FileUp, Pencil, Play, Trash2 } from "lucide-react";
+import { ExternalLink, FileText, Play, Trash2 } from "lucide-react";
 import { useAttempt } from "@/contexts/AttemptContext";
 import { useAuth } from "@/contexts/AuthContext";
 import { deleteAttempt, listAttempts } from "@/lib/attemptStore";
 import { formatClock } from "@/lib/useTimer";
-import RecommendedSubjects from "@/components/RecommendedSubjects";
-import MinutesPicker from "@/components/MinutesPicker";
+import { PAST_PAPERS_URL } from "@/lib/pastPapersUrl";
 import {
   daysUntilPaperExpiry,
   isPaperExpired,
   PAPER_RETENTION_DAYS,
 } from "@/lib/paperRetention";
 import { deletePaper } from "@/lib/paperStorage";
-import { clampMinutes, DEFAULT_MINUTES, isValidMinutes } from "@/lib/minutes";
 import type { Attempt } from "@/lib/model";
 
 const HERO_FALLBACK =
@@ -41,15 +39,10 @@ function Hero({ description }: { description: string | null }) {
 export default function HomePage({ description }: { description: string | null }) {
   const navigate = useNavigate();
   const { user, loadingAuth } = useAuth();
-  const { startAttempt, resumeAttempt, loading, error } = useAttempt();
+  const { resumeAttempt, error } = useAttempt();
 
-  const [minutes, setMinutes] = useState(String(DEFAULT_MINUTES));
-  const [file, setFile] = useState<File | null>(null);
   const [saved, setSaved] = useState<Attempt[]>([]);
   const [listFailed, setListFailed] = useState(false);
-
-  const parsed = Number(minutes);
-  const minutesValid = isValidMinutes(minutes);
 
   // Reading the attempt list is a network call now, so it can fail. Say so rather
   // than show an empty list, which reads as "you have no papers".
@@ -65,12 +58,6 @@ export default function HomePage({ description }: { description: string | null }
 
   useEffect(refresh, [refresh]);
 
-  async function begin() {
-    if (!file || !minutesValid) return;
-    const ok = await startAttempt(file, parsed * 60_000, user?.id ?? null);
-    if (ok) navigate("/attempt");
-  }
-
   async function resume(id: string) {
     const ok = await resumeAttempt(id);
     if (ok) navigate("/attempt");
@@ -82,7 +69,7 @@ export default function HomePage({ description }: { description: string | null }
     return (
       <main className="mx-auto max-w-2xl px-6 pb-20">
         <Hero description={description} />
-        <div className="mt-8 flex gap-3">
+        <div className="mt-8 flex flex-wrap gap-3">
           <button
             onClick={() => navigate("/signin")}
             className="rounded-lg px-5 py-2.5 text-sm font-semibold text-white"
@@ -96,9 +83,14 @@ export default function HomePage({ description }: { description: string | null }
           >
             Try the demo
           </button>
+          <a
+            href={PAST_PAPERS_URL}
+            data-testid="go-to-past-papers"
+            className="flex items-center gap-1.5 rounded-lg border border-border px-5 py-2.5 text-sm font-semibold hover:bg-muted"
+          >
+            Create a paper in Past Papers <ExternalLink size={14} />
+          </a>
         </div>
-
-        <RecommendedSubjects />
       </main>
     );
   }
@@ -107,38 +99,23 @@ export default function HomePage({ description }: { description: string | null }
     <main className="mx-auto max-w-2xl px-6 pb-20">
       <Hero description={description} />
 
-      <section className="mt-8 rounded-2xl border border-border bg-card p-6 shadow-card">
-        <label
-          htmlFor="paper"
-          className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground"
-        >
-          <FileUp size={14} /> Question paper
-        </label>
-        {/* ::file-selector-button does not inherit `color`; left alone it renders in
-            the UA's black ButtonText, which vanishes against `file:bg-muted` in dark
-            mode. `file:text-foreground` is what makes "Choose File" legible. */}
-        <input
-          id="paper"
-          type="file"
-          accept="application/pdf,.pdf"
-          data-testid="pdf-input"
-          onChange={(e) => setFile(e.target.files?.[0] ?? null)}
-          className="mt-2 block w-full rounded-lg border border-border bg-background p-2.5 text-sm text-foreground file:mr-3 file:cursor-pointer file:rounded file:border-0 file:bg-muted file:px-3 file:py-1.5 file:text-sm file:font-medium file:text-foreground hover:file:bg-border"
-        />
+      {/* Papers reach Mock Space only through Past Papers' "Open in Mock Space"
+          handoff (/open). There is deliberately no way to bring your own PDF. */}
+      <section
+        data-testid="start-from-past-papers"
+        className="mt-8 rounded-2xl border border-border bg-card p-6 shadow-card"
+      >
+        <h2 className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+          <FileText size={14} /> Start a new mock
+        </h2>
+        <p className="mt-2 text-sm leading-relaxed text-foreground">
+          Generate a paper in Past Papers, then choose <strong>Open in Mock Space</strong> to sit
+          it here.
+        </p>
         <p className="mt-1.5 text-xs text-muted-foreground">
           Saved to your Scholium account for {PAPER_RETENTION_DAYS} days, then deleted. Pick it
           up on any device you sign in on.
         </p>
-
-        <MinutesPicker
-          minutes={minutes}
-          valid={minutesValid}
-          onChange={setMinutes}
-          onBlurClamp={() => {
-            if (minutes.trim() === "" || !Number.isFinite(parsed)) return;
-            setMinutes(String(clampMinutes(parsed)));
-          }}
-        />
 
         {error && (
           <p
@@ -152,16 +129,14 @@ export default function HomePage({ description }: { description: string | null }
           </p>
         )}
 
-        <button
-          onClick={begin}
-          disabled={!file || !minutesValid || loading}
-          data-testid="begin"
-          className="mt-6 flex w-full items-center justify-center gap-2 rounded-lg py-2.5 text-sm font-semibold text-white transition-opacity disabled:opacity-50"
+        <a
+          href={PAST_PAPERS_URL}
+          data-testid="go-to-past-papers"
+          className="mt-6 flex w-full items-center justify-center gap-2 rounded-lg py-2.5 text-sm font-semibold text-white"
           style={{ background: "hsl(var(--primary))" }}
         >
-          <Pencil size={15} />
-          {loading ? "Opening…" : "Begin"}
-        </button>
+          Create a paper in Past Papers <ExternalLink size={14} />
+        </a>
       </section>
 
       <p className="mt-6 text-xs leading-relaxed text-muted-foreground">
@@ -169,8 +144,6 @@ export default function HomePage({ description }: { description: string | null }
         or paste over it. Backspace reaches only into the word you are typing. To retract
         anything else, cross it out.
       </p>
-
-      <RecommendedSubjects />
 
       {listFailed && (
         <p
@@ -202,7 +175,10 @@ export default function HomePage({ description }: { description: string | null }
                       "Finished"
                     ) : (
                       <>
-                        {a.boxes.filter((b) => b.text).length} answers ·{" "}
+                        {a.paper
+                          ? `${a.paper.questionIds.length} question${a.paper.questionIds.length === 1 ? "" : "s"}`
+                          : `${a.boxes.filter((b) => b.text).length} answers`}{" "}
+                        ·{" "}
                         <span className="tabular-nums">{formatClock(a.timer.remainingMs)}</span>{" "}
                         left
                       </>
@@ -214,15 +190,17 @@ export default function HomePage({ description }: { description: string | null }
                   onClick={() => resume(a.id)}
                   className="flex items-center gap-1.5 rounded-lg border border-border px-3 py-1.5 text-xs font-semibold hover:bg-muted"
                 >
-                  <Play size={12} /> {a.timer.state === "expired" ? "Export" : "Resume"}
+                  <Play size={12} />{" "}
+                  {a.timer.state === "expired" ? (a.paper ? "View" : "Export") : "Resume"}
                 </button>
                 <button
                   aria-label={`Delete ${a.title}`}
                   onClick={async () => {
                     try {
                       await deleteAttempt(a.id);
-                      // The bucket copy would otherwise linger until the cron sweeps it.
-                      if (a.userId) await deletePaper(a.userId, a.id);
+                      // A legacy attempt's bucket copy would otherwise linger until
+                      // the cron sweeps it. A question-paper attempt has none.
+                      if (a.userId && !a.paper) await deletePaper(a.userId, a.id);
                     } catch {
                       setListFailed(true);
                     }

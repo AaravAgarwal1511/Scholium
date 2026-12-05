@@ -1,39 +1,44 @@
 import { describe, expect, it } from "vitest";
-import { parseOpenPaperParams, signInRedirectTarget } from "./openPaper";
+import { MAX_QUESTIONS, parseOpenPaperParams, signInRedirectTarget } from "./openPaper";
 
 describe("parseOpenPaperParams", () => {
-  it("reads the handoff id and title from the query string", () => {
-    expect(parseOpenPaperParams(new URLSearchParams("paper=abc-123&title=Physics"))).toEqual({
-      paperId: "abc-123",
-      title: "Physics",
-      mcq: false,
+  const parse = (q: string) => parseOpenPaperParams(new URLSearchParams(q));
+
+  it("reads the subject, question ids and title", () => {
+    expect(parse("subject=0607&ids=P4-Q010,P4-Q002&title=Algebra")).toEqual({
+      paper: { subject: "0607", questionIds: ["P4-Q010", "P4-Q002"] },
+      title: "Algebra",
     });
   });
 
-  it("reads the mcq hint when present and set to 1", () => {
-    expect(parseOpenPaperParams(new URLSearchParams("paper=abc-123&mcq=1")).mcq).toBe(true);
+  it("drops duplicate and empty ids", () => {
+    expect(parse("subject=0607&ids=P4-Q010,,P4-Q010,P4-Q002").paper?.questionIds).toEqual([
+      "P4-Q010",
+      "P4-Q002",
+    ]);
   });
 
-  it("treats anything other than exactly '1' as not-MCQ", () => {
-    expect(parseOpenPaperParams(new URLSearchParams("paper=abc-123")).mcq).toBe(false);
-    expect(parseOpenPaperParams(new URLSearchParams("paper=abc-123&mcq=true")).mcq).toBe(false);
-    expect(parseOpenPaperParams(new URLSearchParams("paper=abc-123&mcq=0")).mcq).toBe(false);
+  it("has no paper when the subject or ids are missing", () => {
+    expect(parse("").paper).toBeNull();
+    expect(parse("subject=0607").paper).toBeNull();
+    expect(parse("ids=P4-Q010").paper).toBeNull();
   });
 
-  it("has no paper id when the link is missing one", () => {
-    expect(parseOpenPaperParams(new URLSearchParams("")).paperId).toBeNull();
+  it("rejects anything that is not a subject code and question ids", () => {
+    expect(parse("subject=../x&ids=P4-Q010").paper).toBeNull();
+    expect(parse("subject=0607&ids=P4-Q010,../../etc").paper).toBeNull();
+    // The old upload-based link carried a storage id instead.
+    expect(parse("paper=abc-123&title=Physics").paper).toBeNull();
   });
 
-  it("falls back to a generic title when none is given", () => {
-    expect(parseOpenPaperParams(new URLSearchParams("paper=abc-123")).title).toBe(
-      "Generated Paper",
-    );
+  it("refuses more questions than Past Papers can generate", () => {
+    const ids = Array.from({ length: MAX_QUESTIONS + 1 }, (_, i) => `P2-Q${i + 1}`).join(",");
+    expect(parse(`subject=0625&ids=${ids}`).paper).toBeNull();
   });
 
-  it("falls back when title is present but empty", () => {
-    expect(parseOpenPaperParams(new URLSearchParams("paper=abc-123&title=")).title).toBe(
-      "Generated Paper",
-    );
+  it("falls back to a generic title when none, or a blank one, is given", () => {
+    expect(parse("subject=0607&ids=P4-Q010").title).toBe("Generated Paper");
+    expect(parse("subject=0607&ids=P4-Q010&title=%20").title).toBe("Generated Paper");
   });
 });
 

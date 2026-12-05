@@ -13,6 +13,10 @@
   ],
   "crons": [{ "path": "/api/prune-papers", "schedule": "0 3 * * *" }],
   "rewrites": [
+    {
+      "source": "/question-images/(.*)",
+      "destination": "https://pub-1bf92105a2d0482ba5cbe61f4bc39021.r2.dev/question-images/$1"
+    },
     { "source": "/api/(.*)", "destination": "/api/$1" },
     { "source": "/(.*)", "destination": "/index.html" }
   ]

@@ -3,10 +3,10 @@ import type { ReactNode } from "react";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import { loadPdf, UnsupportedPdfError, type PageGeometry } from "@/lib/pdfRender";
 import { reviveTimer } from "@/lib/useTimer";
-import type { Attempt } from "@/lib/model";
+import type { Attempt, QuestionPaper } from "@/lib/model";
 import type { McqState } from "@/lib/mcq";
 import { isPaperExpired, PAPER_RETENTION_DAYS } from "@/lib/paperRetention";
-import { downloadPaper, uploadPaper } from "@/lib/paperStorage";
+import { downloadPaper } from "@/lib/paperStorage";
 import {
   clearActiveAttemptId,
   getActiveAttemptId,
@@ -20,8 +20,19 @@ import { useAnalytics } from "@repo/analytics";
 /** Each save is a network round trip now, so a slightly longer window than a disk write. */
 const SAVE_DEBOUNCE_MS = 800;
 
+export interface StartQuestionAttempt {
+  paper: QuestionPaper;
+  title: string;
+  /** The time allowed, extra time included. */
+  durationMs: number;
+  /** Extra time included in `durationMs`, in percent; 0 for none. */
+  extraPct?: number;
+  userId: string;
+}
+
 interface AttemptContextType {
   attempt: Attempt | null;
+  /** The PDF of a legacy or /demo attempt; always null for a question-paper attempt. */
   doc: PDFDocumentProxy | null;
   /**
    * The original, never-transferred PDF bytes, which the exporter re-reads at the
@@ -35,12 +46,10 @@ interface AttemptContextType {
   error: string | null;
   /** The last autosave failed. The attempt is safe in memory but not yet in the account. */
   saveFailed: boolean;
-  startAttempt(
-    file: File,
-    durationMs: number,
-    userId: string | null,
-    mcq?: McqState | null,
-  ): Promise<boolean>;
+  /** The signed-out /demo: a bundled sample PDF, never stored. */
+  startDemoAttempt(file: File, durationMs: number, mcq?: McqState | null): Promise<boolean>;
+  /** Every signed-in attempt: a paper handed off from Past Papers, stored as question ids. */
+  startQuestionAttempt(start: StartQuestionAttempt): Promise<boolean>;
   resumeAttempt(id: string): Promise<boolean>;
   /**
    * Takes an updater, not a value. Several of these fire in one tick — adding a box
@@ -126,16 +135,15 @@ export function AttemptProvider({ children }: { children: ReactNode }) {
     setSaveFailed(false);
   }, [flush]);
 
-  const startAttempt = useCallback(
-    async (file: File, durationMs: number, userId: string | null, mcq: McqState | null = null) => {
+  const startDemoAttempt = useCallback(
+    async (file: File, durationMs: number, mcq: McqState | null = null) => {
       setLoading(true);
       setError(null);
       try {
         const bytes = await file.arrayBuffer();
-        const id = crypto.randomUUID();
         const draft: Attempt = {
-          id,
-          userId,
+          id: crypto.randomUUID(),
+          userId: null,
           title: file.name.replace(/\.pdf$/i, ""),
           createdAt: Date.now(),
           updatedAt: Date.now(),
@@ -144,40 +152,16 @@ export function AttemptProvider({ children }: { children: ReactNode }) {
           strokes: [],
           timer: { durationMs, deadlineAt: null, remainingMs: durationMs, state: "idle" },
           mcq,
+          paper: null,
+          choices: {},
+          supplements: [],
+          flags: [],
+          partKinds: {},
         };
 
-        // Parse first: an unreadable PDF should be rejected before anything is stored.
+        // Signed out, the attempt is deliberately ephemeral: nothing is stored.
         const pages = await open(draft, bytes);
-
-        // Signed out (/demo) the attempt is deliberately ephemeral.
-        if (!userId) {
-          track("attempt_start", { pages: pages.length, source: "demo" });
-          return true;
-        }
-
-        // Storage now holds the only copy of the paper, so the attempt row must never
-        // exist without it. Await the upload and refuse to start if it fails, rather
-        // than let a student sit a mock that cannot be reopened.
-        const uploaded = await uploadPaper(userId, id, file);
-        if (!uploaded) {
-          clearAttempt();
-          setError("Could not save the paper to your account. Check your connection and try again.");
-          track("attempt_start_failed", { reason: "upload" });
-          return false;
-        }
-
-        // Its own catch: a failed insert is a storage problem, not a bad PDF.
-        try {
-          await saveAttempt({ ...draft, pages });
-        } catch {
-          clearAttempt();
-          setError("Could not save this attempt to your account. Check your connection and try again.");
-          track("attempt_start_failed", { reason: "save" });
-          return false;
-        }
-
-        setActiveAttemptId(id);
-        track("attempt_start", { pages: pages.length, source: "upload" });
+        track("attempt_start", { pages: pages.length, source: "demo" });
         return true;
       } catch (e) {
         clearAttempt();
@@ -193,6 +177,58 @@ export function AttemptProvider({ children }: { children: ReactNode }) {
       }
     },
     [open, clearAttempt, track],
+  );
+
+  const startQuestionAttempt = useCallback(
+    async ({ paper, title, durationMs, extraPct = 0, userId }: StartQuestionAttempt) => {
+      setLoading(true);
+      setError(null);
+      const next: Attempt = {
+        id: crypto.randomUUID(),
+        userId,
+        title,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+        pages: [],
+        boxes: [],
+        strokes: [],
+        timer: {
+          durationMs,
+          deadlineAt: null,
+          remainingMs: durationMs,
+          state: "idle",
+          ...(extraPct > 0 ? { extraPct } : {}),
+        },
+        mcq: null,
+        paper,
+        choices: {},
+        supplements: [],
+        flags: [],
+        partKinds: {},
+      };
+      try {
+        // The row IS the paper now — there is nothing else to store first.
+        await saveAttempt(next);
+      } catch {
+        setError("Could not save this attempt to your account. Check your connection and try again.");
+        track("attempt_start_failed", { reason: "save" });
+        setLoading(false);
+        return false;
+      }
+      pdfBytes.current = null;
+      setDoc(null);
+      current.current = next;
+      setAttempt(next);
+      setActiveAttemptId(next.id);
+      track("attempt_start", {
+        questions: paper.questionIds.length,
+        source: "past_papers",
+        extra_time: extraPct,
+      });
+      setLoading(false);
+      return true;
+    },
+    [track],
   );
 
   const resumeAttempt = useCallback(
@@ -211,6 +247,21 @@ export function AttemptProvider({ children }: { children: ReactNode }) {
           return false;
         }
 
+        // The clock keeps running while the tab is closed: reviveTimer charges the
+        // attempt for the time it was away, and expires it if the deadline passed.
+        const revived = { ...stored, timer: reviveTimer(stored.timer) };
+
+        // A question-paper attempt is complete as stored: its images load on the canvas.
+        if (stored.paper) {
+          pdfBytes.current = null;
+          setDoc(null);
+          current.current = revived;
+          setAttempt(revived);
+          setActiveAttemptId(id);
+          return true;
+        }
+
+        // Legacy: the PDF lives in mock-space-papers until the retention cron removes it.
         const bytes = await downloadPaper(stored.userId, stored.id);
         if (!bytes) {
           clearActiveAttemptId();
@@ -218,9 +269,7 @@ export function AttemptProvider({ children }: { children: ReactNode }) {
           return false;
         }
 
-        // The clock keeps running while the tab is closed: reviveTimer charges the
-        // attempt for the time it was away, and expires it if the deadline passed.
-        await open({ ...stored, timer: reviveTimer(stored.timer) }, bytes);
+        await open(revived, bytes);
         setActiveAttemptId(id);
         return true;
       } catch {
@@ -235,10 +284,15 @@ export function AttemptProvider({ children }: { children: ReactNode }) {
 
   // Reopening waits for auth: the attempt lives behind RLS, so a select before the
   // session is restored would come back empty rather than merely slow.
+  //
+  // Keyed on the user's id, not the user object: Supabase hands out a new object on
+  // every token refresh (hourly) and profile update, and re-running this then would
+  // reload the attempt from the account mid-exam, over edits not yet saved.
+  const userId = user?.id ?? null;
   useEffect(() => {
     if (loadingAuth) return;
 
-    if (!user) {
+    if (!userId) {
       setRestoring(false);
       return;
     }
@@ -254,7 +308,7 @@ export function AttemptProvider({ children }: { children: ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, [loadingAuth, user, resumeAttempt]);
+  }, [loadingAuth, userId, resumeAttempt]);
 
   const updateAttempt = useCallback(
     (update: (prev: Attempt) => Attempt) => {
@@ -289,7 +343,8 @@ export function AttemptProvider({ children }: { children: ReactNode }) {
       loading,
       error,
       saveFailed,
-      startAttempt,
+      startDemoAttempt,
+      startQuestionAttempt,
       resumeAttempt,
       updateAttempt,
       clearAttempt,
@@ -302,7 +357,8 @@ export function AttemptProvider({ children }: { children: ReactNode }) {
       loading,
       error,
       saveFailed,
-      startAttempt,
+      startDemoAttempt,
+      startQuestionAttempt,
       resumeAttempt,
       updateAttempt,
       clearAttempt,

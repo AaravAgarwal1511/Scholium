@@ -3,7 +3,14 @@ import { formatClock, type TimerControls } from "@/lib/useTimer";
 
 const WARN_MS = 5 * 60_000;
 
-export default function TimerBar({ timer }: { timer: TimerControls }) {
+export default function TimerBar({
+  timer,
+  extraPct = 0,
+}: {
+  timer: TimerControls;
+  /** Extra time already in the clock, to say so beside it. */
+  extraPct?: number;
+}) {
   const { state, remainingMs, start, pause, resume, finish } = timer;
   const low = state === "running" && remainingMs <= WARN_MS;
 
@@ -16,6 +23,14 @@ export default function TimerBar({ timer }: { timer: TimerControls }) {
       >
         {formatClock(remainingMs)}
       </span>
+      {extraPct > 0 && (
+        <span
+          className="rounded-full bg-muted px-1.5 py-0.5 text-[11px] font-semibold text-muted-foreground"
+          title={`Includes ${extraPct}% extra time`}
+        >
+          +{extraPct}%<span className="sr-only"> extra time included</span>
+        </span>
+      )}
 
       {state === "idle" && (
         <button

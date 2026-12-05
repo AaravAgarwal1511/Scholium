@@ -1,14 +1,15 @@
 import { supabase } from "@/integrations/supabase/client";
-import type { AnswerBox, Attempt, Stroke, Timer } from "./model";
+import type { AnswerBox, Attempt, PartKind, Stroke, Supplement, Timer } from "./model";
 import type { PageGeometry } from "./pdfRender";
-import type { McqState } from "./mcq";
+import type { Letter, McqState } from "./mcq";
 
 /**
  * Attempts belong to the account, not to the browser.
  *
  * Nothing a student writes is kept locally: the boxes, the text, the crossings-out,
- * the strokes and the clock all live in `mock_attempts`, and the question paper in
- * the `mock-space-papers` bucket. Sign in on another machine and your papers are
+ * the strokes and the clock all live in `mock_attempts`. So does the paper itself,
+ * as a subject plus question ids (`subject`, `question_ids`) — only a legacy
+ * attempt still has its PDF in the `mock-space-papers` bucket. Sign in on another machine and your papers are
  * there. RLS confines every row and every object to `auth.uid()`.
  *
  * The one thing in localStorage is `ACTIVE_KEY` — the id of the attempt this tab
@@ -30,6 +31,12 @@ interface AttemptRow {
   strokes: Stroke[];
   timer: Timer;
   mcq: McqState | null;
+  subject: string | null;
+  question_ids: string[] | null;
+  choices: Record<string, Letter> | null;
+  supplements: Supplement[] | null;
+  flags: string[] | null;
+  part_kinds: Record<string, PartKind> | null;
 }
 
 /** Postgres speaks ISO timestamps; the model counts epoch milliseconds. */
@@ -45,12 +52,22 @@ export function fromRow(row: AttemptRow): Attempt {
     strokes: row.strokes ?? [],
     timer: row.timer,
     mcq: row.mcq ?? null,
+    paper:
+      row.subject && row.question_ids?.length
+        ? { subject: row.subject, questionIds: row.question_ids }
+        : null,
+    choices: row.choices ?? {},
+    supplements: row.supplements ?? [],
+    flags: row.flags ?? [],
+    partKinds: row.part_kinds ?? {},
   };
 }
 
 export function toRow(attempt: Attempt): AttemptRow {
   if (!attempt.userId) {
-    throw new Error("An anonymous attempt has no account to be stored against.");
+    throw new Error(
+      "An anonymous attempt has no account to be stored against.",
+    );
   }
   return {
     id: attempt.id,
@@ -63,6 +80,12 @@ export function toRow(attempt: Attempt): AttemptRow {
     strokes: attempt.strokes,
     timer: attempt.timer,
     mcq: attempt.mcq,
+    subject: attempt.paper?.subject ?? null,
+    question_ids: attempt.paper?.questionIds ?? null,
+    choices: attempt.choices,
+    supplements: attempt.supplements,
+    flags: attempt.flags,
+    part_kinds: attempt.partKinds,
   };
 }
 
@@ -76,7 +99,11 @@ export async function saveAttempt(attempt: Attempt): Promise<void> {
 }
 
 export async function loadAttempt(id: string): Promise<Attempt | null> {
-  const { data, error } = await supabase.from(TABLE).select("*").eq("id", id).limit(1);
+  const { data, error } = await supabase
+    .from(TABLE)
+    .select("*")
+    .eq("id", id)
+    .limit(1);
   if (error) throw new Error(error.message);
   const row = (data as AttemptRow[] | null)?.[0];
   return row ? fromRow(row) : null;

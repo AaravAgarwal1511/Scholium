@@ -1,23 +1,37 @@
-// Query-param handling for /open?paper=<id>&title=<name>[&mcq=1], the entry
-// point for a paper handed off from Past Papers. Pulled out of OpenPaperPage
-// so the parsing and the same-origin redirect target can be unit tested
-// without rendering React.
+// Query-param handling for /open?subject=<code>&ids=<id,id,…>&title=<name>,
+// the entry point for a paper handed off from Past Papers (its
+// mockSpaceHandoff.ts builds this link). Pulled out of OpenPaperPage so the
+// parsing and the same-origin redirect target can be unit tested without
+// rendering React.
+import { isQuestionId, isSubjectCode } from "./questionImages";
+import type { QuestionPaper } from "./model";
+
+/** Past Papers' own cap on one generated paper (server/compose-handler.js). */
+export const MAX_QUESTIONS = 400;
 
 export interface OpenPaperParams {
-  paperId: string | null;
+  /** null when the link is missing, or carries anything that is not a valid
+   *  subject code and list of question ids — the page then says so. */
+  paper: QuestionPaper | null;
   title: string;
-  /** A hint, not the authority — see mockSpaceHandoff.ts's stageForMockSpace.
-   *  OpenPaperPage still validates the sidecar it fetches on the strength
-   *  of this before trusting it. */
-  mcq: boolean;
 }
 
 export function parseOpenPaperParams(searchParams: URLSearchParams): OpenPaperParams {
-  return {
-    paperId: searchParams.get("paper"),
-    title: searchParams.get("title") || "Generated Paper",
-    mcq: searchParams.get("mcq") === "1",
-  };
+  const title = searchParams.get("title")?.trim() || "Generated Paper";
+  const subject = searchParams.get("subject") ?? "";
+  const ids = (searchParams.get("ids") ?? "")
+    .split(",")
+    .map((id) => id.trim())
+    .filter(Boolean);
+  const questionIds = [...new Set(ids)];
+
+  const valid =
+    isSubjectCode(subject) &&
+    questionIds.length > 0 &&
+    questionIds.length <= MAX_QUESTIONS &&
+    questionIds.every(isQuestionId);
+
+  return { paper: valid ? { subject, questionIds } : null, title };
 }
 
 /**
