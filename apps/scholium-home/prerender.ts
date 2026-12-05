@@ -101,7 +101,7 @@ function subjectBody(subject: SuiteSubject): string {
 
 function toolBody(tool: SuiteTool): string {
   const subjects = subjectsForTool(tool.id)
-    .map((s) => `<li><a href="${toolUrl(tool.id, s.slug)}">${esc(subjectLabel(s))}</a>: ${esc(s.blurb)}</li>`)
+    .map((s) => `<li><a href="${toolUrl(tool.id, s.slug)}">${esc(subjectLabel(s))}</a></li>`)
     .join("");
   return shell(
     `<h1 class="text-4xl font-bold">${esc(tool.title)}</h1>` +

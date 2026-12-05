@@ -69,16 +69,14 @@ function ToolSubjectsView({ tool }: { tool: SuiteTool }) {
                   <span className="text-4xl" aria-hidden>
                     {s.emoji}
                   </span>
-                  {/* Column with the CTA pinned to the bottom, so cards in a row
-                      line up even when one blurb wraps to an extra line. */}
-                  <span className="flex-1">
+                  {/* Name and code only, centred against the emoji. */}
+                  <span className="flex-1 self-center">
                     <span className="block text-foreground text-2xl font-semibold" style={{ letterSpacing: "-0.02em" }}>
                       {s.name}
                       {s.code && (
                         <span className="ml-2 text-base font-medium text-muted-foreground tabular-nums">{s.code}</span>
                       )}
                     </span>
-                    <span className="mt-1 block text-muted-foreground leading-relaxed">{s.blurb}</span>
                   </span>
                   <ArrowUpRight
                     size={20}
